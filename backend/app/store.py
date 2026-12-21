@@ -3,14 +3,16 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
+import redis
 from sqlalchemy import DateTime, Integer, String, Text, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
-from .settings import DATABASE_URL
+from .settings import DATABASE_URL, REDIS_URL
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(DATABASE_URL, future=True, connect_args=connect_args)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+secret_store = redis.Redis.from_url(REDIS_URL, decode_responses=True, socket_timeout=5) if REDIS_URL else None
 
 
 class Base(DeclarativeBase):
@@ -119,6 +121,9 @@ class Secret(Base):
 
 
 def save_secret(name: str, value: str) -> None:
+    if secret_store is not None:
+        secret_store.set(f"nightgrid:secret:{name}", value)
+        return
     with SessionLocal() as db:
         row = db.get(Secret, name)
         if row is None:
@@ -129,6 +134,9 @@ def save_secret(name: str, value: str) -> None:
 
 
 def load_secret(name: str) -> str | None:
+    if secret_store is not None:
+        value = secret_store.get(f"nightgrid:secret:{name}")
+        return None if value is None else str(value)
     with SessionLocal() as db:
         row = db.get(Secret, name)
         return None if row is None else row.value

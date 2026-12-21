@@ -17,6 +17,7 @@ def sqlalchemy_url(url: str) -> str:
 VEHICLE_SOURCE = os.getenv("VEHICLE_SOURCE", "sim")
 COMMANDS_ENABLED = os.getenv("COMMANDS_ENABLED", "false").lower() == "true"
 DATABASE_URL = sqlalchemy_url(os.getenv("DATABASE_URL", f"sqlite:///{ROOT / 'nightgrid.db'}"))
+REDIS_URL = os.getenv("REDIS_URL", "")
 SESSION_SECRET = os.getenv("SESSION_SECRET", "dev-session-secret-change-me")
 SIM_SCENARIO = os.getenv("SIM_SCENARIO", "highway")
 PUBLIC_ORIGIN = os.getenv("PUBLIC_ORIGIN", "").rstrip("/")

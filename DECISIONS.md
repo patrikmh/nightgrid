@@ -77,3 +77,7 @@ Packspänning, packström, energi kvar och detaljerad laddstatus saknar publicer
 När bilen sover eller är offline väcks den inte. Servern läser `vehicle_data_cached`, som inte väcker bilen, och behåller senaste kördata.
 
 Den deployade tjänsten stannar på simulatorn tills Tesla-nycklarna finns i Render. Den publika nyckeln serveras ändå, så domänen kan registreras.
+
+## Tesla-inloggning efter omstart
+
+Klockan 17:37 startade den fria tjänsten om. Sessioncookien fanns kvar, men Tesla-tokens låg i SQLite på det tillfälliga filsystemet och försvann. Dashboarden öppnades därför som parkopplad, läsningen misslyckades utan logg, och skärmen visade offline med tomma värden. Krypterade tokens sparas i Key Value när `REDIS_URL` finns. Saknas refresh-token räknas sessionen som oparad, så parkopplingen visas igen. Misslyckad billäsning loggas utan hemligheter. Arbetsytans enda lediga Postgres används av en annan tjänst och rörs inte. En gratis Key Value överlever omstart av webbtjänsten, men tappar data om själva Key Value-instansen startar om.

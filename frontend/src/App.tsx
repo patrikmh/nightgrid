@@ -24,6 +24,13 @@ export function App() {
       else setGate("ready");
     }).catch(() => setGate("ready"));
   }, []);
+  const offline = night.state?.connectivity === "offline";
+  useEffect(() => {
+    if (gate !== "ready" || !offline) return;
+    void authStatus().then((status) => {
+      if (status.source === "tesla" && !status.paired) setGate("pair");
+    }).catch(() => undefined);
+  }, [gate, offline]);
   useEffect(() => {
     // Lamptestet börjar först när det finns värden att landa på.
     if (!night.boot || !known) return;

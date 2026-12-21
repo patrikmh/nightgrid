@@ -42,6 +42,10 @@ def configured() -> bool:
     return bool(TESLA_CLIENT_ID and TESLA_CLIENT_SECRET and TESLA_VIN and TOKEN_ENCRYPTION_KEY and PUBLIC_ORIGIN)
 
 
+def tokens_present() -> bool:
+    return bool(load_secret("refresh_token"))
+
+
 def registration_ready() -> bool:
     return bool(TESLA_CLIENT_ID and TESLA_CLIENT_SECRET and PUBLIC_ORIGIN)
 

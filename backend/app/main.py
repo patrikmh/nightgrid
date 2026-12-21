@@ -31,6 +31,7 @@ from .tesla import (
     register_domain,
     registration_ready,
     start_pair,
+    tokens_present,
     waiting_state,
     wake_car,
 )
@@ -45,6 +46,7 @@ csrf_tokens: dict[str, str] = {}
 pin_failures = 0
 pin_locked_until = 0.0
 latest_state: dict | None = None
+last_poll_error = ""
 
 DEFAULT_LAYOUTS = {
     "drive": {
@@ -223,16 +225,28 @@ async def register_once() -> None:
     logging.getLogger("uvicorn.error").info("partnerregistrering: %s", result)
 
 
+def poll_error_text(exc: Exception) -> str:
+    if isinstance(exc, RuntimeError):
+        return str(exc)
+    return type(exc).__name__
+
+
 async def tesla_loop() -> None:
-    global latest_state
+    global latest_state, last_poll_error
     while True:
         if clients:
             mark_dashboard()
         if dashboard_open() and configured():
             try:
                 latest_state = await poll_once()
-            except Exception:
-                pass
+                last_poll_error = ""
+            except Exception as exc:
+                reason = poll_error_text(exc)
+                if reason != last_poll_error:
+                    logging.getLogger("uvicorn.error").warning("billäsning misslyckades: %s", reason)
+                    last_poll_error = reason
+                if reason == "Tesla-inloggning saknas":
+                    latest_state = waiting_state()
         await asyncio.sleep(poll_interval(latest_state))
 
 
@@ -262,9 +276,17 @@ def public_key():
     return PlainTextResponse(PUBLIC_KEY_PATH.read_text(), media_type="application/x-pem-file")
 
 
+def session_paired(request: Request) -> bool:
+    if read_session(request) is None:
+        return False
+    if VEHICLE_SOURCE == "tesla" and not tokens_present():
+        return False
+    return True
+
+
 @app.get("/api/auth/status")
 def auth_status(request: Request):
-    return {"source": VEHICLE_SOURCE, "paired": read_session(request) is not None, "configured": configured() if VEHICLE_SOURCE == "tesla" else True}
+    return {"source": VEHICLE_SOURCE, "paired": session_paired(request), "configured": configured() if VEHICLE_SOURCE == "tesla" else True}
 
 
 @app.post("/api/session")
