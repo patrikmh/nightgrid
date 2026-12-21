@@ -1,0 +1,41 @@
+# Beslut
+
+## Fas 1 utan Tesla-konto
+
+Specen säger att fas 1 ska byggas mot simulatorn, utan Tesla-konto. Den deployade appen kör därför `VEHICLE_SOURCE=sim`.
+
+## Simulatorstyrning
+
+`COMMANDS_ENABLED=false` är standard för en riktig bil. Simulatorn får ta emot kommandon även när flaggan är av, så att gränssnittet kan provas. En Tesla-källa nekas kommandon tills fas 3.
+
+## Session i simulatorläge
+
+Parkoppling med Tesla-konto hör till fas 2. I simulatorläge skapar servern en lokal session så att dashboarden går att öppna direkt. Kommandon kräver fortfarande session, Origin-kontroll och CSRF-token.
+
+## 3D utan WebGL
+
+Specen förbjuder WebGL så att bilens webbläsare och vanliga tester räcker. Djupet ritas därför med perspektivprojektion i Canvas 2D och CSS 3D-transform. Vägen böjer sig med sidacceleration, strecken följer hastigheten och horisonten skiftar till lime vid regenerering. Lugn och `prefers-reduced-motion` stänger av rörelsen.
+
+## Körlägets vyknappar
+
+På 804 px får klimat, stolvärme, volym och vyknapparna inte plats på en rad med 72 px tryckytor och 12 px mellanrum. Vyknapparna KÖR, MEDIA och KLIMAT ligger därför på medieraden, som har ledig yta. Dockan behåller klimat, stolvärme och volym.
+
+## CSRF efter omstart
+
+Sessionen är signerad och överlever omstart. Om CSRF-cookien saknas eller inte matchar sessionen skriver servern en ny cookie. Klienten skapar en ny session och försöker kommandot igen om servern svarar att CSRF nekades.
+
+## Render
+
+Appen byggs som Docker-image eftersom frontend behöver Node och backend behöver Python. Fas 1 kör simulatorn. SQLite räcker för en första deploy, men layouter försvinner när den fria tjänsten startar om.
+
+## Databas
+
+Layouter, widgets och scener sparas i Postgres när `DATABASE_URL` finns. Annars används SQLite. På Render är filsystemet tillfälligt, så Postgres behövs för att layouter ska överleva omstart.
+
+## Katalog
+
+Katalogen innehåller de Fleet Telemetry-fält som gäller Model Y, med svenska namn. Semi- och Cybertruck-fält är utelämnade. Hastighet och sträcka räknas om från mph och miles på servern.
+
+## Strömtecken
+
+Effekt beräknas som packspänning × packström / 1000. Simulatorn använder positiv ström vid förbrukning och negativ vid regenerering. Tecknet ska kontrolleras mot verklig bildata i fas 2.
