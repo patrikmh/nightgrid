@@ -33,7 +33,42 @@ export function num(state: State | null, id: string, digits = 0): string {
   if (!item || item.value === null || item.value === undefined) return "–";
   const value = Number(item.value);
   if (Number.isNaN(value)) return String(item.value);
-  return value.toFixed(digits);
+  return sv(value, digits);
+}
+
+/** Svenskt decimaltecken och riktigt minustecken. */
+export function sv(value: number, digits = 0): string {
+  return value.toFixed(digits).replace(".", ",").replace("-", "−");
+}
+
+/** Fältets värde som tal, eller null när bilen inte har skickat det. */
+export function reading(state: State | null, id: string): number | null {
+  const value = field(state, id)?.value;
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isNaN(number) ? null : number;
+}
+
+/** Hastigheten, eller null när den är för gammal för att visas. */
+export function liveSpeed(state: State | null): number | null {
+  return showSpeed(state) === "–" ? null : reading(state, "speedKmh");
+}
+
+const WORDS: Record<string, string> = {
+  true: "Ja", false: "Nej", on: "På", off: "Av", closed: "Stängd", open: "Öppen", vent: "Vädring",
+  Playing: "Spelar", Paused: "Pausad", Stopped: "Stoppad",
+  Charging: "Laddar", Disconnected: "Inte ansluten", Complete: "Klar", NoPower: "Ingen ström", Starting: "Startar",
+};
+
+/** Bilens egna ord på svenska. Okända ord visas som de är. */
+export function word(state: State | null, id: string): string {
+  const raw = text(state, id);
+  return WORDS[raw] ?? raw;
+}
+
+export function minutes(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
 export function text(state: State | null, id: string): string {

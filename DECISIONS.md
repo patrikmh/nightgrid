@@ -14,7 +14,29 @@ Parkoppling med Tesla-konto hör till fas 2. I simulatorläge skapar servern en 
 
 ## 3D utan WebGL
 
-Specen förbjuder WebGL så att bilens webbläsare och vanliga tester räcker. Djupet ritas därför med perspektivprojektion i Canvas 2D och CSS 3D-transform. Vägen böjer sig med sidacceleration, strecken följer hastigheten och horisonten skiftar till lime vid regenerering. Lugn och `prefers-reduced-motion` stänger av rörelsen.
+Specen förbjuder WebGL så att bilens webbläsare och vanliga tester räcker. Djupet ritas därför med perspektivprojektion i Canvas 2D. Himmel och stad står still. Bara vägmarkeringar och gatlyktor rör sig, i takt med hastigheten, och vägen böjer sig med sidacceleration. Horisonten skiftar till grönt vid regenerering. Lugnt läge och `prefers-reduced-motion` stänger av rörelsen men behåller en stillbild.
+
+## Formspråk
+
+Färgerna har fasta roller. Rött är bilen själv: hastighet, skanner och röstmodul. Bärnsten är mätvärden. Grönt är energi som kommer tillbaka och kvitterade kommandon. Isblått är det som går att trycka på, och inget annat.
+
+Siffror som ska avläsas snabbt ritas som sjusegment i SVG (`instruments/Segments.tsx`), utan extra typsnitt. Släckta segment syns svagt.
+
+## Skannern visar status
+
+`beam.ts` håller ett enda svep som delas av skannern, vägens röda reflex och bilens nos. Lägena är: lugnt svep i vila, dämpat under färd, snabbare vid laddning, snabbt medan ett kommando väntar, dubbelsvep vid kvittens, blinkande ändar vid fel, svag puls när bilen sover och släckt vid offline.
+
+## En bildloop
+
+Alla instrument lyssnar på samma `requestAnimationFrame` i `ticker.ts`. Vägen och gatan ritas högst 33 gånger per sekund. Om bilderna tar över 40 ms under en längre tid sänks upplösningen och takten till hälften. Loopen stannar när sidan är dold.
+
+## Kvittens och två tryck
+
+Knappens lampa visar väntar, klart eller fel, och röstmodulen säger resultatet i text. Klass C kräver två tryck inom tre sekunder. Kommandon som saknar mening utan ett valt värde visas inte som knappar i Kontroll eller byggaren. De sänds bara från sina reglage.
+
+## Scenarier i simulatorn
+
+Simulatorn startar i `highway`, och parkeringsläget gick inte att nå från körläget. I simulatorläge är därför statusen i överkanten en knapp som öppnar scenarierna.
 
 ## Halv skärm under färd
 
