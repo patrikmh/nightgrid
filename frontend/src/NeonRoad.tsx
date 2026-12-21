@@ -81,7 +81,7 @@ export function NeonRoad(props: RoadProps) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
-      const horizon = height * 0.34;
+      const horizon = height * (width < 440 && height < 360 ? 0.52 : 0.34);
       const curve = clamp(lean, -1.4, 1.4);
       const vanishX = width * 0.5 - curve * width * 0.06;
       const glow = regen ? "#B6FF3C" : "#19F0FF";

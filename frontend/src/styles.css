@@ -21,6 +21,7 @@ button, select, input { font: inherit; color: inherit; background: var(--panel);
 button.on { color: var(--magenta); box-shadow: 0 0 12px #ff2e8833; }
 .num, .mid, .title, h1 { font-family: "Chakra Petch", sans-serif; font-variant-numeric: tabular-nums; }
 .shell { height: 100%; overflow: hidden; }
+.shell.drive { container-type: size; container-name: drive; }
 .drive-grid { height: 100%; display: grid; grid-template-columns: 1.46fr 1fr; grid-template-rows: 40px minmax(300px, 1fr) 104px 88px; gap: 12px; padding: 12px; }
 .top, .media-strip, .dock { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; }
 .media-strip nav { display: flex; align-items: center; gap: 12px; }
@@ -84,4 +85,20 @@ button.on { color: var(--magenta); box-shadow: 0 0 12px #ff2e8833; }
 @media (max-width: 899px) {
   .park-grid { grid-template-columns: 72px 1fr; }
   .log { display: none; }
+}
+/* Uppmätt halvvy i bilen: innehållet under adressfältet är cirka 741 × 573. */
+@container drive (max-height: 610px) {
+  .drive-grid { grid-template-rows: 34px minmax(0, 1fr) 84px 80px; gap: 8px; padding: 8px; }
+  .top, .media-strip, .dock, .media-strip nav, .cluster, .dock nav { gap: 8px; }
+  .top { font-size: 18px; }
+  .stage { min-height: 0; }
+  .speed { padding-top: 4px; gap: 0; }
+  .speed strong { font-size: 88px; line-height: 1; }
+  .speed em { margin-top: 2px; }
+  .arc { width: 188px; height: 64px; margin-top: 36px; }
+  .media-strip { min-height: 84px; }
+  .dock { min-height: 80px; }
+  .cover { width: 56px; height: 56px; }
+  .panel, .cards .panel { padding: 8px; }
+  .spark { height: 40px; }
 }

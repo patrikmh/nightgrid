@@ -16,6 +16,10 @@ Parkoppling med Tesla-konto hör till fas 2. I simulatorläge skapar servern en 
 
 Specen förbjuder WebGL så att bilens webbläsare och vanliga tester räcker. Djupet ritas därför med perspektivprojektion i Canvas 2D och CSS 3D-transform. Vägen böjer sig med sidacceleration, strecken följer hastigheten och horisonten skiftar till lime vid regenerering. Lugn och `prefers-reduced-motion` stänger av rörelsen.
 
+## Halv skärm under färd
+
+Fotot från bilen visar webbläsaren på högra halvan, med adressfältet synligt. Skärmens hörn och webbläsarens innehållsyta mättes i fotot och rätades upp med perspektiv. Mot Junipers hela yta 1306 × 735 blir innehållet cirka 741 × 573 CSS-pixlar. Det är lägre än körlägets 804 × 638, så rutnätets minimihöjd 300 px klippte dockan och hastigheten 120 px målades in i effektbågen. Under 610 px höjd krymper körläget därför marginal, mellanrum, rader, hastighet och båge. Tryckytorna stannar på 72 px. Helskärm och 804 × 638 behåller de större måtten.
+
 ## Körlägets vyknappar
 
 På 804 px får klimat, stolvärme, volym och vyknapparna inte plats på en rad med 72 px tryckytor och 12 px mellanrum. Vyknapparna KÖR, MEDIA och KLIMAT ligger därför på medieraden, som har ledig yta. Dockan behåller klimat, stolvärme och volym.
