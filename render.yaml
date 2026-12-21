@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: nightgrid
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    envVars:
+      - key: VEHICLE_SOURCE
+        value: sim
+      - key: COMMANDS_ENABLED
+        value: "false"
+      - key: SESSION_SECRET
+        generateValue: true
