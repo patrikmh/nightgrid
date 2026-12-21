@@ -9,6 +9,8 @@ test-results/
 playwright-report/
 *.db
 .env
+private-key.pem
+backend/private-key.pem
 .DS_Store
 frontend/dist/
 backend/.venv/

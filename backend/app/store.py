@@ -110,3 +110,25 @@ def prior_result(request_id: str) -> str | None:
     with SessionLocal() as db:
         row = db.get(CommandLog, request_id)
         return None if row is None else row.result
+
+
+class Secret(Base):
+    __tablename__ = "secrets"
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+
+
+def save_secret(name: str, value: str) -> None:
+    with SessionLocal() as db:
+        row = db.get(Secret, name)
+        if row is None:
+            db.add(Secret(name=name, value=value))
+        else:
+            row.value = value
+        db.commit()
+
+
+def load_secret(name: str) -> str | None:
+    with SessionLocal() as db:
+        row = db.get(Secret, name)
+        return None if row is None else row.value

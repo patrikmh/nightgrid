@@ -1,0 +1,371 @@
+"""Tesla Fleet API client. Tokens stay on the server."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import secrets
+import time
+from datetime import datetime, timezone
+
+import httpx
+import segno
+from cryptography.fernet import Fernet, InvalidToken
+
+from .mapping import map_vehicle_data
+from .settings import (
+    PUBLIC_ORIGIN,
+    TESLA_ACCOUNT_ID,
+    TESLA_AUDIENCE,
+    TESLA_AUTH,
+    TESLA_AUTHORIZE,
+    TESLA_CLIENT_ID,
+    TESLA_CLIENT_SECRET,
+    TESLA_SCOPES,
+    TESLA_VIN,
+    TOKEN_ENCRYPTION_KEY,
+    VEHICLE_DATA_ENDPOINTS,
+)
+from .store import load_secret, save_secret
+
+refresh_lock = asyncio.Lock()
+partner_token: dict | None = None
+latest: dict | None = None
+dashboard_seen = 0.0
+wake_attempts: list[float] = []
+pairs: dict[str, dict] = {}
+oauth_states: dict[str, dict] = {}
+
+
+def configured() -> bool:
+    return bool(TESLA_CLIENT_ID and TESLA_CLIENT_SECRET and TESLA_VIN and TOKEN_ENCRYPTION_KEY and PUBLIC_ORIGIN)
+
+
+def registration_ready() -> bool:
+    return bool(TESLA_CLIENT_ID and TESLA_CLIENT_SECRET and PUBLIC_ORIGIN)
+
+
+def _fernet() -> Fernet:
+    return Fernet(TOKEN_ENCRYPTION_KEY.encode())
+
+
+def _encrypt(value: str) -> str:
+    return _fernet().encrypt(value.encode()).decode()
+
+
+def _decrypt(value: str) -> str:
+    try:
+        return _fernet().decrypt(value.encode()).decode()
+    except InvalidToken as exc:
+        raise RuntimeError("token kunde inte läsas") from exc
+
+
+def mark_dashboard() -> None:
+    global dashboard_seen
+    dashboard_seen = time.time()
+
+
+def dashboard_open() -> bool:
+    return time.time() - dashboard_seen < 30
+
+
+def _month() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m")
+
+
+def _usage() -> dict:
+    month = _month()
+    if load_secret("usage_month") != month:
+        save_secret("usage_month", month)
+        save_secret("usage_polls", "0")
+        save_secret("usage_wakes", "0")
+    return {
+        "polls": int(load_secret("usage_polls") or "0"),
+        "wakes": int(load_secret("usage_wakes") or "0"),
+    }
+
+
+def month_cost() -> float:
+    usage = _usage()
+    return round(usage["polls"] / 500 + usage["wakes"] / 50, 2)
+
+
+def _count(kind: str) -> None:
+    usage = _usage()
+    key = "usage_polls" if kind == "poll" else "usage_wakes"
+    current = usage["polls"] if kind == "poll" else usage["wakes"]
+    save_secret(key, str(current + 1))
+
+
+def token_subject(token: str) -> str:
+    parts = token.split(".")
+    if len(parts) < 2:
+        raise RuntimeError("konto-id saknas")
+    payload = parts[1] + "=" * (-len(parts[1]) % 4)
+    data = json.loads(base64.urlsafe_b64decode(payload.encode()))
+    subject = data.get("sub")
+    if not subject:
+        raise RuntimeError("konto-id saknas")
+    return str(subject)
+
+
+def allowed_account(subject: str) -> bool:
+    pinned = TESLA_ACCOUNT_ID or load_secret("account_id")
+    if not pinned:
+        save_secret("account_id", subject)
+        return True
+    return secrets.compare_digest(pinned, subject)
+
+
+def authorize_url(pair_code: str) -> str:
+    item = pairs.get(pair_code)
+    if not item or item["expires"] < time.time():
+        raise RuntimeError("koden har gått ut")
+    state = secrets.token_urlsafe(24)
+    oauth_states[state] = {"pair": pair_code, "expires": time.time() + 600}
+    query = httpx.QueryParams({
+        "response_type": "code",
+        "client_id": TESLA_CLIENT_ID,
+        "redirect_uri": f"{PUBLIC_ORIGIN}/auth/callback",
+        "scope": TESLA_SCOPES,
+        "state": state,
+        "prompt_missing_scopes": "true",
+        "require_requested_scopes": "true",
+    })
+    return f"{TESLA_AUTHORIZE}?{query}"
+
+
+def start_pair() -> dict:
+    code = f"{secrets.randbelow(1000000):06d}"
+    pair_url = f"{PUBLIC_ORIGIN}/pair?code={code}"
+    pairs[code] = {"expires": time.time() + 120, "approved": False}
+    return {
+        "code": code,
+        "expiresIn": 120,
+        "pairUrl": pair_url,
+        "qr": segno.make(pair_url).svg_data_uri(scale=4),
+        "mode": "tesla",
+    }
+
+
+def pair_status(code: str) -> dict:
+    item = pairs.get(code)
+    if not item or item["expires"] < time.time():
+        return {"ok": False, "approved": False, "reason": "koden har gått ut"}
+    return {"ok": True, "approved": bool(item["approved"])}
+
+
+async def exchange_code(code: str, state: str) -> str:
+    pending = oauth_states.pop(state, None)
+    if not pending or pending["expires"] < time.time():
+        raise RuntimeError("state ogiltig")
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.post(TESLA_AUTH, data={
+            "grant_type": "authorization_code",
+            "client_id": TESLA_CLIENT_ID,
+            "client_secret": TESLA_CLIENT_SECRET,
+            "code": code,
+            "audience": TESLA_AUDIENCE,
+            "redirect_uri": f"{PUBLIC_ORIGIN}/auth/callback",
+            "scope": TESLA_SCOPES,
+        })
+    if response.status_code >= 400:
+        raise RuntimeError("kodbyte misslyckades")
+    body = response.json()
+    subject = token_subject(body["access_token"])
+    if not allowed_account(subject):
+        raise RuntimeError("fel Tesla-konto")
+    save_tokens(body)
+    pair = pairs.get(pending["pair"])
+    if pair and pair["expires"] >= time.time():
+        pair["approved"] = True
+    return pending["pair"]
+
+
+def save_tokens(body: dict) -> None:
+    save_secret("access_token", _encrypt(body["access_token"]))
+    if body.get("refresh_token"):
+        save_secret("refresh_token", _encrypt(body["refresh_token"]))
+    expires = int(body.get("expires_in") or 3600)
+    save_secret("expires_at", str(int(time.time()) + expires))
+
+
+async def access_token() -> str:
+    expires_at = int(load_secret("expires_at") or "0")
+    stored = load_secret("access_token")
+    if stored and expires_at - 60 > time.time():
+        return _decrypt(stored)
+    async with refresh_lock:
+        expires_at = int(load_secret("expires_at") or "0")
+        stored = load_secret("access_token")
+        if stored and expires_at - 60 > time.time():
+            return _decrypt(stored)
+        refresh = load_secret("refresh_token")
+        if not refresh:
+            raise RuntimeError("Tesla-inloggning saknas")
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.post(TESLA_AUTH, data={
+                "grant_type": "refresh_token",
+                "client_id": TESLA_CLIENT_ID,
+                "refresh_token": _decrypt(refresh),
+                "scope": TESLA_SCOPES,
+            })
+        if response.status_code >= 400:
+            raise RuntimeError("förnyelse misslyckades")
+        body = response.json()
+        save_tokens(body)
+        return body["access_token"]
+
+
+async def partner_access() -> str:
+    global partner_token
+    if partner_token and partner_token["expires"] - 60 > time.time():
+        return partner_token["token"]
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.post(TESLA_AUTH, data={
+            "grant_type": "client_credentials",
+            "client_id": TESLA_CLIENT_ID,
+            "client_secret": TESLA_CLIENT_SECRET,
+            "audience": TESLA_AUDIENCE,
+            "scope": TESLA_SCOPES,
+        })
+    response.raise_for_status()
+    body = response.json()
+    partner_token = {"token": body["access_token"], "expires": time.time() + int(body.get("expires_in") or 3600)}
+    return partner_token["token"]
+
+
+async def register_domain() -> str:
+    if not registration_ready():
+        return "saknar nycklar"
+    domain = PUBLIC_ORIGIN.removeprefix("https://").removeprefix("http://").lower()
+    token = await partner_access()
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.post(
+            f"{TESLA_AUDIENCE}/api/1/partner_accounts",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            json={"domain": domain},
+        )
+    if response.status_code >= 400:
+        return f"registrering misslyckades ({response.status_code})"
+    return "registrerad"
+
+
+async def _get(path: str, params: dict | None = None) -> httpx.Response:
+    token = await access_token()
+    async with httpx.AsyncClient(timeout=20) as client:
+        return await client.get(
+            f"{TESLA_AUDIENCE}{path}",
+            headers={"Authorization": f"Bearer {token}"},
+            params=params,
+        )
+
+
+def waiting_state() -> dict:
+    return {
+        "v": 1,
+        "seq": 0,
+        "serverTime": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "source": "poll",
+        "connectivity": "offline",
+        "mode": "drive",
+        "scenario": "tesla",
+        "fields": {},
+    }
+
+
+async def poll_once() -> dict:
+    global latest
+    if month_cost() >= 9:
+        return latest or waiting_state()
+    vehicle = await _get(f"/api/1/vehicles/{TESLA_VIN}")
+    if vehicle.status_code >= 400:
+        raise RuntimeError("bilen kunde inte läsas")
+    info = vehicle.json().get("response") or {}
+    vin = str(info.get("vin") or "").upper()
+    if vin != TESLA_VIN:
+        raise RuntimeError("fel bil")
+    state = info.get("state") or "offline"
+    connectivity = state if state in {"online", "asleep", "offline"} else "offline"
+    if connectivity != "online":
+        latest = await _cached_state(connectivity)
+        return latest
+    if month_cost() >= 9:
+        return latest or waiting_state()
+    data_response = await _get(
+        f"/api/1/vehicles/{TESLA_VIN}/vehicle_data",
+        {"endpoints": VEHICLE_DATA_ENDPOINTS},
+    )
+    _count("poll")
+    if data_response.status_code >= 400:
+        latest = _state_from_cache("offline" if data_response.status_code == 408 else connectivity)
+        return latest
+    mapped = map_vehicle_data(data_response.json().get("response") or {}, "online")
+    latest = {
+        "v": 1,
+        "seq": int(time.time()),
+        "serverTime": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "source": "poll",
+        "connectivity": "online",
+        "mode": mapped["mode"],
+        "scenario": "tesla",
+        "fields": mapped["fields"],
+    }
+    return latest
+
+
+async def _cached_state(connectivity: str) -> dict:
+    cached = await _get(f"/api/1/vehicles/{TESLA_VIN}/vehicle_data_cached")
+    if cached.status_code >= 400:
+        return _state_from_cache(connectivity)
+    mapped = map_vehicle_data(cached.json().get("response") or {}, connectivity)
+    fields = dict((latest or {}).get("fields") or {})
+    fields.update({key: value for key, value in mapped["fields"].items() if value.get("value") is not None})
+    return {
+        "v": 1,
+        "seq": int(time.time()),
+        "serverTime": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "source": "poll",
+        "connectivity": connectivity,
+        "mode": "drive",
+        "scenario": "tesla",
+        "fields": fields,
+    }
+
+
+def _state_from_cache(connectivity: str) -> dict:
+    return {
+        "v": 1,
+        "seq": int(time.time()),
+        "serverTime": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "source": "poll",
+        "connectivity": connectivity,
+        "mode": "drive",
+        "scenario": "tesla",
+        "fields": (latest or {}).get("fields") or {},
+    }
+
+
+def poll_interval(state: dict | None) -> float:
+    if state and state.get("mode") == "park" and state.get("connectivity") == "online":
+        return 60
+    return 10
+
+
+async def wake_car() -> dict:
+    now = time.time()
+    wake_attempts[:] = [stamp for stamp in wake_attempts if now - stamp < 3600]
+    if len(wake_attempts) >= 3:
+        return {"result": "failed", "reason": "högst 3 väckningar per timme"}
+    token = await access_token()
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.post(
+            f"{TESLA_AUDIENCE}/api/1/vehicles/{TESLA_VIN}/wake_up",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    wake_attempts.append(now)
+    _count("wake")
+    if response.status_code >= 400:
+        return {"result": "failed", "reason": "väckning misslyckades"}
+    return {"result": "accepted"}

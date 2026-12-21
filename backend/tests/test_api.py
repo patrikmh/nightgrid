@@ -42,6 +42,13 @@ def test_healthz_has_no_vehicle_data():
     assert "speed" not in res.text
 
 
+def test_public_key_is_served_as_pem():
+    res = client.get("/.well-known/appspecific/com.tesla.3p.public-key.pem")
+    assert res.status_code == 200
+    assert "BEGIN PUBLIC KEY" in res.text
+    assert "PRIVATE" not in res.text
+
+
 def test_forbidden_command_is_denied():
     headers = session_headers()
     res = client.post("/api/commands", json={"name": "set_pin_to_drive", "params": {}, "requestId": f"forbid-{uuid.uuid4()}"}, headers=headers)

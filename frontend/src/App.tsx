@@ -1,6 +1,6 @@
 import { DndContext, PointerSensor, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, ensureSession, requestId } from "./api";
+import { api, authStatus, ensureSession, requestId } from "./api";
 import { ageLabel, arrivalClock, clock, field, freshness, num, showSpeed, text } from "./format";
 import { NeonRoad } from "./NeonRoad";
 import { useNight } from "./store";
@@ -12,6 +12,13 @@ const DRIVE_VIEWS = ["KÖR", "MEDIA", "KLIMAT"];
 export function App() {
   const night = useNight();
   const path = window.location.pathname;
+  const [gate, setGate] = useState<"boot" | "pair" | "ready">("boot");
+  useEffect(() => {
+    void authStatus().then((status) => {
+      if (status.source === "tesla" && !status.paired) setGate("pair");
+      else setGate("ready");
+    }).catch(() => setGate("ready"));
+  }, []);
   useEffect(() => {
     if (night.boot) {
       const timer = window.setTimeout(() => night.setBoot(false), 1200);
@@ -46,11 +53,14 @@ export function App() {
         else window.setTimeout(connect, Math.min(15000, 1000 * 2 ** misses));
       };
     };
+    if (gate !== "ready") return;
     void connect();
     return () => { stop = true; socket?.close(); if (poll) window.clearInterval(poll); };
-  }, []);
-  if (path === "/probe") return <Probe />;
+  }, [gate]);
   const compact = useCompact();
+  if (path === "/probe") return <Probe />;
+  if (gate === "pair") return <PairScreen onPaired={() => setGate("ready")} />;
+  if (gate === "boot") return <main className="pair"><p>NIGHTGRID</p></main>;
   const drive = night.state?.mode !== "park" || compact;
   return (
     <main className={drive ? "shell drive" : "shell park"} onPointerDown={() => night.boot && night.setBoot(false)}>
@@ -258,7 +268,60 @@ function Trips() { return <div className="panel"><p>Reseloggen kommer med stream
 function System() {
   const state = useNight((s) => s.state);
   const night = useNight();
-  return <div className="panel"><p>Källa {state?.source}</p><p>Ålder {ageLabel(field(state, "batteryPct")?.at ?? null)}</p><button onClick={() => night.setCalm(!night.calm)}>Lugn {night.calm ? "på" : "av"}</button><Scenario /></div>;
+  const [usage, setUsage] = useState("–");
+  useEffect(() => { void api<{ monthUsd: number }>("/api/usage").then((data) => setUsage(data.monthUsd.toFixed(2))); }, [state?.seq]);
+  return <div className="panel"><p>Källa {state?.source}</p><p>Ålder {ageLabel(field(state, "batteryPct")?.at ?? null)}</p><p>Kostnad {usage} dollar</p><button onClick={() => night.setCalm(!night.calm)}>Lugn {night.calm ? "på" : "av"}</button>{state?.source === "sim" && <Scenario />}</div>;
+}
+
+function PairScreen({ onPaired }: { onPaired: () => void }) {
+  const [code, setCode] = useState("");
+  const [qr, setQr] = useState("");
+  const [note, setNote] = useState("Startar parkoppling");
+  useEffect(() => {
+    let stop = false;
+    let timer = 0;
+    const start = async () => {
+      const status = await authStatus();
+      if (!status.configured) {
+        setNote("Tesla-nycklar saknas på servern.");
+        return;
+      }
+      const started = await fetch("/api/pair/start", { method: "POST", credentials: "same-origin" });
+      if (!started.ok) {
+        setNote(await started.text());
+        return;
+      }
+      const body = await started.json() as { code: string; qr: string; expiresIn: number };
+      if (stop) return;
+      setCode(body.code);
+      setQr(body.qr);
+      setNote("Skanna med telefonen. Koden gäller i 2 minuter.");
+      const poll = async () => {
+        const res = await fetch(`/api/pair/status?code=${body.code}`, { credentials: "same-origin" });
+        const next = await res.json() as { approved?: boolean; reason?: string };
+        if (next.approved) {
+          onPaired();
+          return;
+        }
+        if (!res.ok || next.reason) {
+          setNote(next.reason ?? "Parkopplingen misslyckades");
+          return;
+        }
+        timer = window.setTimeout(() => { void poll(); }, 2000);
+      };
+      void poll();
+    };
+    void start();
+    return () => { stop = true; window.clearTimeout(timer); };
+  }, [onPaired]);
+  return (
+    <main className="pair">
+      <h1>Parkoppla skärmen</h1>
+      <p>{note}</p>
+      {qr && <img src={qr} alt="QR-kod för parkoppling" />}
+      {code && <p className="mid">{code}</p>}
+    </main>
+  );
 }
 function Controls() {
   const [catalog, setCatalog] = useState<CatalogCommand[]>([]);

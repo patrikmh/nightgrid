@@ -45,6 +45,8 @@ button.on { color: var(--magenta); box-shadow: 0 0 12px #ff2e8833; }
 .pill.live { color: var(--cyan); }
 .pill.stale, .pending { color: var(--amber); }
 .banner { position: absolute; z-index: 3; left: 12px; right: 12px; top: 8px; background: var(--panel); color: var(--amber); border: 1px solid var(--line); }
+.pair { min-height: 100%; display: grid; place-content: center; gap: 12px; padding: 24px; text-align: center; }
+.pair img { width: 220px; height: 220px; justify-self: center; background: #fff; }
 .grow { flex: 1; }
 .cluster, .dock nav { display: flex; align-items: center; gap: 12px; }
 .dock { min-height: 88px; }

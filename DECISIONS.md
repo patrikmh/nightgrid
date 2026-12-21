@@ -39,3 +39,15 @@ Katalogen innehåller de Fleet Telemetry-fält som gäller Model Y, med svenska 
 ## Strömtecken
 
 Effekt beräknas som packspänning × packström / 1000. Simulatorn använder positiv ström vid förbrukning och negativ vid regenerering. Tecknet ska kontrolleras mot verklig bildata i fas 2.
+
+## Fas 2, läsning
+
+Tokenbytet går mot `https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token`. `vehicle_data` anropas med query-parametern `endpoints`, URL-kodad och separerad med semikolon, inklusive `location_data`.
+
+Konto-id läses från access-tokenens `sub`, eftersom `users/me` kräver behörigheten `user_data` som specen inte begär. Första godkända inloggningen låser kontot.
+
+Packspänning, packström, energi kvar och detaljerad laddstatus saknar publicerad `vehicle_data`-sökväg och lämnas tomma. Däcktryck bak till höger lämnas också tomt, eftersom Teslas tabell anger samma sökväg som fram till höger.
+
+När bilen sover eller är offline väcks den inte. Servern läser `vehicle_data_cached`, som inte väcker bilen, och behåller senaste kördata.
+
+Den deployade tjänsten stannar på simulatorn tills Tesla-nycklarna finns i Render. Den publika nyckeln serveras ändå, så domänen kan registreras.

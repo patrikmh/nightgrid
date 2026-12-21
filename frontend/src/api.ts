@@ -4,9 +4,17 @@ async function refreshCsrf() {
   csrf = document.cookie.split("; ").find((row) => row.startsWith("ng_csrf="))?.split("=")[1] ?? "";
 }
 
+export async function authStatus(): Promise<{ source: string; paired: boolean; configured: boolean }> {
+  const res = await fetch("/api/auth/status", { credentials: "same-origin" });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json() as Promise<{ source: string; paired: boolean; configured: boolean }>;
+}
+
 export async function ensureSession() {
   await refreshCsrf();
   if (csrf.length === 64) return;
+  const status = await authStatus();
+  if (status.source !== "sim") return;
   await fetch("/api/session", { method: "POST", credentials: "same-origin" });
   await refreshCsrf();
 }
@@ -25,7 +33,8 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     const detail = await res.clone().text();
     if (res.status === 401 || detail.includes("csrf")) {
       csrf = "";
-      await fetch("/api/session", { method: "POST", credentials: "same-origin" });
+      const status = await authStatus();
+      if (status.source === "sim") await fetch("/api/session", { method: "POST", credentials: "same-origin" });
       res = await send();
     }
   }

@@ -8,14 +8,30 @@ import secrets
 import time
 from collections import deque
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .catalog import catalog_payload
-from .settings import COMMANDS_ENABLED, FRONTEND_DIST, SESSION_SECRET, SIM_SCENARIO, VEHICLE_SOURCE
+from .settings import COMMANDS_ENABLED, FRONTEND_DIST, PUBLIC_KEY_PATH, SESSION_SECRET, SIM_SCENARIO, VEHICLE_SOURCE
 from .simulator import SCENARIOS, Simulator
 from .store import delete_doc, get_doc, init_db, list_docs, prior_result, remember_request, save_doc
+from .tesla import (
+    authorize_url,
+    configured,
+    dashboard_open,
+    exchange_code,
+    mark_dashboard,
+    month_cost,
+    pair_status,
+    poll_interval,
+    poll_once,
+    register_domain,
+    registration_ready,
+    start_pair,
+    waiting_state,
+    wake_car,
+)
 from .validate import command_or_none, validate_params, validate_widget
 
 app = FastAPI(title="NIGHTGRID", docs_url=None, redoc_url=None)
@@ -131,9 +147,11 @@ def check_csrf(request: Request, token: str) -> None:
 
 def current_state() -> dict:
     global latest_state
-    if VEHICLE_SOURCE != "sim":
-        raise HTTPException(503, "Tesla-källa är inte aktiverad i fas 1")
-    latest_state = sim.snapshot()
+    if VEHICLE_SOURCE == "sim":
+        latest_state = sim.snapshot()
+        return latest_state
+    if latest_state is None:
+        return waiting_state()
     return latest_state
 
 
@@ -167,11 +185,19 @@ async def startup() -> None:
         if not get_doc("scene", scene["id"]):
             save_doc("scene", scene["id"], scene)
     asyncio.create_task(broadcast_loop())
+    if registration_ready():
+        asyncio.create_task(register_once())
+    if VEHICLE_SOURCE == "tesla":
+        asyncio.create_task(tesla_loop())
 
 
 async def broadcast_loop() -> None:
     while True:
-        state = current_state()
+        try:
+            state = current_state()
+        except HTTPException:
+            await asyncio.sleep(1)
+            continue
         dead = []
         payload = json.dumps(state)
         for ws in list(clients):
@@ -182,6 +208,26 @@ async def broadcast_loop() -> None:
         for ws in dead:
             clients.discard(ws)
         await asyncio.sleep(1)
+
+
+async def register_once() -> None:
+    try:
+        await register_domain()
+    except Exception:
+        return
+
+
+async def tesla_loop() -> None:
+    global latest_state
+    while True:
+        if clients:
+            mark_dashboard()
+        if dashboard_open() and configured():
+            try:
+                latest_state = await poll_once()
+            except Exception:
+                pass
+        await asyncio.sleep(poll_interval(latest_state))
 
 
 @app.middleware("http")
@@ -203,6 +249,18 @@ def healthz():
     return {"ok": True, "source": VEHICLE_SOURCE}
 
 
+@app.get("/.well-known/appspecific/com.tesla.3p.public-key.pem")
+def public_key():
+    if not PUBLIC_KEY_PATH.exists():
+        raise HTTPException(404, "nyckel saknas")
+    return PlainTextResponse(PUBLIC_KEY_PATH.read_text(), media_type="application/x-pem-file")
+
+
+@app.get("/api/auth/status")
+def auth_status(request: Request):
+    return {"source": VEHICLE_SOURCE, "paired": read_session(request) is not None, "configured": configured() if VEHICLE_SOURCE == "tesla" else True}
+
+
 @app.post("/api/session")
 def create_session(request: Request, response: Response):
     if VEHICLE_SOURCE != "sim":
@@ -219,13 +277,15 @@ def catalog():
 @app.get("/api/state")
 def state(request: Request):
     require_session(request)
+    mark_dashboard()
     return current_state()
 
 
 @app.get("/api/usage")
 def usage(request: Request):
     require_session(request)
-    return {"monthUsd": 0, "warnAt": 7, "stopPollAt": 9, "source": VEHICLE_SOURCE}
+    spent = 0 if VEHICLE_SOURCE == "sim" else month_cost()
+    return {"monthUsd": spent, "warnAt": 7, "stopPollAt": 9, "source": VEHICLE_SOURCE}
 
 
 @app.get("/api/trips")
@@ -242,24 +302,57 @@ def trip(trip_id: str, request: Request):
 
 @app.post("/api/pair/start")
 def pair_start():
+    if VEHICLE_SOURCE == "tesla":
+        if not configured():
+            raise HTTPException(503, "Tesla-nycklar saknas")
+        return start_pair()
     code = f"{secrets.randbelow(1000000):06d}"
     return {"code": code, "expiresIn": 120, "mode": VEHICLE_SOURCE}
+
+
+@app.get("/api/pair/status")
+def pair_status_route(code: str, request: Request, response: Response):
+    status = pair_status(code)
+    if status.get("approved"):
+        new_session(response, request_is_secure(request))
+    return status
+
+
+@app.get("/pair")
+def pair_page(code: str):
+    if VEHICLE_SOURCE != "tesla" or not configured():
+        raise HTTPException(503, "Tesla-inloggning är inte aktiv")
+    try:
+        return RedirectResponse(authorize_url(code))
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/auth/callback")
+async def auth_callback(code: str = "", state: str = ""):
+    if VEHICLE_SOURCE != "tesla":
+        raise HTTPException(404, "Tesla-inloggning är inte aktiv")
+    try:
+        await exchange_code(code, state)
+    except RuntimeError as exc:
+        return HTMLResponse(f"<p>{exc}</p>", status_code=400)
+    return HTMLResponse("<p>Godkänt. Gå tillbaka till bilens skärm.</p>")
 
 
 @app.post("/api/pair/approve")
 def pair_approve():
     if VEHICLE_SOURCE != "sim":
-        raise HTTPException(501, "Tesla-inloggning kommer i fas 2")
+        raise HTTPException(400, "godkänn på telefonen via Tesla-inloggning")
     return {"ok": True}
 
 
 @app.post("/api/wake")
-def wake(request: Request):
+async def wake(request: Request):
     token = require_session(request)
     check_origin(request)
     check_csrf(request, token)
     if VEHICLE_SOURCE != "sim":
-        raise HTTPException(503, "väckning mot bilen kommer i fas 2")
+        return await wake_car()
     return sim.wake()
 
 
@@ -442,12 +535,23 @@ async def live(ws: WebSocket):
     if origin and host and host not in origin:
         await ws.close(code=1008)
         return
+    if VEHICLE_SOURCE != "sim":
+        raw = ws.cookies.get("ng_session")
+        if not raw or "." not in raw:
+            await ws.close(code=1008)
+            return
+        token, mac = raw.rsplit(".", 1)
+        if not hmac.compare_digest(mac, sign(token)):
+            await ws.close(code=1008)
+            return
     await ws.accept()
+    mark_dashboard()
     clients.add(ws)
     try:
         await ws.send_text(json.dumps(current_state()))
         while True:
             await ws.receive_text()
+            mark_dashboard()
     except WebSocketDisconnect:
         clients.discard(ws)
 
