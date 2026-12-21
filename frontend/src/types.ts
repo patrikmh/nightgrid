@@ -7,6 +7,7 @@ export type State = {
   connectivity: "online" | "asleep" | "offline";
   mode: "drive" | "park";
   scenario: string;
+  notice?: string;
   fields: Record<string, Field>;
 };
 export type CatalogField = { id: string; name: string; type: string; unit: string; group: string };

@@ -1,7 +1,20 @@
 import httpx
 
 from backend.app.mapping import map_vehicle_data
-from backend.app.tesla import fleet_error, fleet_headers, looks_like_vin, match_vehicle
+import base64
+import json
+
+from backend.app.tesla import (
+    allowed_fleet_base,
+    choose_vehicle,
+    fleet_error,
+    fleet_headers,
+    list_rows,
+    looks_like_vin,
+    match_vehicle,
+    poll_notice,
+    token_note,
+)
 
 
 def test_vehicle_data_converts_miles_and_leaves_unknown_fields_empty():
@@ -43,6 +56,31 @@ def test_vehicle_list_matches_vin_or_id_without_exposing_them():
     assert match_vehicle(rows, "5yj3e1ea0kf000001")["id_s"] == "42"
     assert match_vehicle(rows, "42")["vin"] == "5YJ3E1EA0KF000001"
     assert match_vehicle(rows, "MISSING") is None
+
+
+def test_empty_vehicle_list_keeps_tesla_error_and_null_apart():
+    assert list_rows({"response": [], "count": 0}) == ([], "lista")
+    assert list_rows({"response": None}) == ([], "null")
+    assert list_rows({"response": None, "error": "missing scopes"}) == ([], "missing scopes")
+    rows, kind = list_rows({"response": {"vehicles": [{"vin": "5YJ3E1EA0KF000001"}]}})
+    assert kind == "objekt"
+    assert rows[0]["vin"] == "5YJ3E1EA0KF000001"
+
+
+def test_only_vehicle_is_used_when_configured_value_does_not_match():
+    rows = [{"vin": "5YJ3E1EA0KF000001", "id_s": "42"}]
+    assert choose_vehicle(rows, "MISSING")["vin"] == "5YJ3E1EA0KF000001"
+    assert choose_vehicle(rows + [{"vin": "5YJ3E1EA0KF000002"}], "MISSING") is None
+    assert allowed_fleet_base("https://fleet-api.prd.eu.vn.cloud.tesla.com/") == "https://fleet-api.prd.eu.vn.cloud.tesla.com"
+    assert allowed_fleet_base("https://example.com") == ""
+
+
+def test_token_note_reports_scopes_without_account_id():
+    payload = base64.urlsafe_b64encode(json.dumps({"sub": "secret-account", "scp": ["openid", "vehicle_device_data"]}).encode()).decode().rstrip("=")
+    note = token_note(f"aaa.{payload}.bbb")
+    assert note == "konto=ja, fordonsdata=ja"
+    assert "secret-account" not in note
+    assert poll_notice("bilen kunde inte läsas (404 not_found, bilar=0, lista=lista, konto=ja, fordonsdata=ja, vin)") == "Tesla ser ingen bil på det inloggade kontot."
 
 
 def test_park_requires_fresh_gear_p():

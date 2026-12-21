@@ -27,6 +27,7 @@ from .tesla import (
     month_cost,
     pair_status,
     poll_interval,
+    poll_notice,
     poll_once,
     register_domain,
     registration_ready,
@@ -157,7 +158,11 @@ def current_state() -> dict:
         latest_state = sim.snapshot()
         return latest_state
     if latest_state is None:
-        return waiting_state()
+        state = waiting_state()
+        notice = poll_notice(last_poll_error)
+        if notice:
+            state["notice"] = notice
+        return state
     return latest_state
 
 

@@ -94,7 +94,7 @@ export function Drive() {
           <p><b>km/h</b><span data-regen={regen || undefined}>{power === null ? "– kW" : `${sv(Math.abs(power))} kW`}</span></p>
         </div>
         {connectivity === "asleep" && <div className="notice"><h2>Bilen sover</h2><p>Värdena är från senaste körningen.</p><Key watch="wake" onPress={() => void command("wake")}>Väck bilen</Key></div>}
-        {connectivity === "offline" && <div className="notice"><h2>Ingen kontakt med bilen</h2><p>Knapparna är låsta tills bilen är online igen.</p></div>}
+        {connectivity === "offline" && <div className="notice"><h2>Ingen kontakt med bilen</h2><p>{state?.notice || "Knapparna är låsta tills bilen är online igen."}</p></div>}
         {dialog === "scenario" && <ScenarioSheet />}
       </section>
       <aside className="side" key={shown}>

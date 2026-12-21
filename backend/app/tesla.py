@@ -33,6 +33,8 @@ refresh_lock = asyncio.Lock()
 partner_token: dict | None = None
 latest: dict | None = None
 resolved_vin = ""
+fleet_base = TESLA_AUDIENCE
+region_checked = False
 dashboard_seen = 0.0
 wake_attempts: list[float] = []
 pairs: dict[str, dict] = {}
@@ -103,16 +105,42 @@ def _count(kind: str) -> None:
     save_secret(key, str(current + 1))
 
 
-def token_subject(token: str) -> str:
+def token_payload(token: str) -> dict:
     parts = token.split(".")
     if len(parts) < 2:
-        raise RuntimeError("konto-id saknas")
+        return {}
     payload = parts[1] + "=" * (-len(parts[1]) % 4)
-    data = json.loads(base64.urlsafe_b64decode(payload.encode()))
-    subject = data.get("sub")
+    try:
+        data = json.loads(base64.urlsafe_b64decode(payload.encode()))
+    except (ValueError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def token_subject(token: str) -> str:
+    subject = token_payload(token).get("sub")
     if not subject:
         raise RuntimeError("konto-id saknas")
     return str(subject)
+
+
+def granted_scopes(token: str) -> list[str]:
+    raw = token_payload(token).get("scp")
+    if isinstance(raw, str):
+        items = raw.split()
+    elif isinstance(raw, list):
+        items = [str(item) for item in raw]
+    else:
+        items = []
+    return [item for item in items if item.replace("_", "").isalnum() and len(item) <= 40]
+
+
+def token_note(token: str) -> str:
+    payload = token_payload(token)
+    scopes = granted_scopes(token)
+    account = "ja" if payload.get("sub") else "nej"
+    vehicle = "ja" if "vehicle_device_data" in scopes else "nej"
+    return f"konto={account}, fordonsdata={vehicle}"
 
 
 def allowed_account(subject: str) -> bool:
@@ -281,10 +309,105 @@ async def _get(path: str, params: dict | None = None) -> httpx.Response:
     token = await access_token()
     async with httpx.AsyncClient(timeout=20) as client:
         return await client.get(
-            f"{TESLA_AUDIENCE}{path}",
+            f"{fleet_base}{path}",
             headers=fleet_headers(token),
             params=params,
         )
+
+
+def allowed_fleet_base(url: str) -> str:
+    cleaned = url.strip().rstrip("/")
+    if not cleaned.startswith("https://"):
+        return ""
+    host = cleaned.removeprefix("https://").split("/", 1)[0].lower()
+    if host.startswith("fleet-api.") and (host.endswith(".tesla.com") or host.endswith(".tesla.cn")) and "/" not in host:
+        return f"https://{host}"
+    return ""
+
+
+def safe_code(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if 0 < len(text) <= 48 and all(ch.isalnum() or ch in {"_", " ", "-"} for ch in text):
+        return text
+    return ""
+
+
+def list_rows(body: object) -> tuple[list, str]:
+    if not isinstance(body, dict):
+        return [], "svar"
+    raw = body.get("response")
+    if isinstance(raw, list):
+        return [row for row in raw if isinstance(row, dict)], "lista"
+    if isinstance(raw, dict):
+        nested = raw.get("vehicles")
+        if isinstance(nested, list):
+            return [row for row in nested if isinstance(row, dict)], "objekt"
+        if raw.get("vin") or raw.get("id") or raw.get("id_s"):
+            return [raw], "objekt"
+        return [], "objekt"
+    code = safe_code(body.get("error"))
+    if raw is None and code:
+        return [], code
+    if raw is None:
+        return [], "null"
+    return [], "okänt"
+
+
+def choose_vehicle(rows: list, wanted: str) -> dict | None:
+    matched = match_vehicle(rows, wanted)
+    if matched:
+        return matched
+    found = [row for row in rows if isinstance(row, dict) and looks_like_vin(str(row.get("vin") or "").upper())]
+    if len(found) == 1:
+        return found[0]
+    return None
+
+
+async def align_region() -> None:
+    global fleet_base, region_checked
+    if region_checked:
+        return
+    region_checked = True
+    response = await _get("/api/1/users/region")
+    if response.status_code >= 400:
+        return
+    try:
+        body = response.json()
+    except ValueError:
+        return
+    info = body.get("response") if isinstance(body, dict) else None
+    if not isinstance(info, dict):
+        return
+    base = allowed_fleet_base(str(info.get("fleet_api_base_url") or ""))
+    if base:
+        fleet_base = base
+
+
+async def account_vehicles() -> tuple[list, str]:
+    listed = await _get("/api/1/vehicles")
+    if listed.status_code >= 400:
+        raise RuntimeError(f"bilen kunde inte läsas ({fleet_error(listed)})")
+    try:
+        body = listed.json()
+    except ValueError as exc:
+        raise RuntimeError("bilen kunde inte läsas (lista)") from exc
+    rows, kind = list_rows(body)
+    if rows:
+        return rows, kind
+    products = await _get("/api/1/products")
+    if products.status_code >= 400:
+        return rows, kind
+    try:
+        product_body = products.json()
+    except ValueError:
+        return rows, kind
+    product_rows, product_kind = list_rows(product_body)
+    vehicles = [row for row in product_rows if looks_like_vin(str(row.get("vin") or "").upper())]
+    if vehicles:
+        return vehicles, f"produkter-{product_kind}"
+    return rows, kind
 
 
 def looks_like_vin(value: str) -> bool:
@@ -312,19 +435,18 @@ def match_vehicle(rows: list, wanted: str) -> dict | None:
 
 async def read_vehicle() -> httpx.Response:
     global resolved_vin
+    await align_region()
     response = await _get(f"/api/1/vehicles/{vehicle_tag()}")
     if response.status_code != 404:
         return response
-    listed = await _get("/api/1/vehicles")
-    if listed.status_code >= 400:
-        raise RuntimeError(f"bilen kunde inte läsas ({fleet_error(listed)})")
-    rows = listed.json().get("response") or []
-    if not isinstance(rows, list):
-        rows = []
-    match = match_vehicle(rows, TESLA_VIN)
+    rows, list_kind = await account_vehicles()
+    match = choose_vehicle(rows, TESLA_VIN)
     kind = "vin" if looks_like_vin(TESLA_VIN) else "inte-vin"
     if match is None:
-        raise RuntimeError(f"bilen kunde inte läsas (404 not_found, bilar={len(rows)}, {kind})")
+        note = token_note(await access_token())
+        raise RuntimeError(
+            f"bilen kunde inte läsas (404 not_found, bilar={len(rows)}, lista={list_kind}, {note}, {kind})"
+        )
     vin = str(match.get("vin") or "").upper()
     if not looks_like_vin(vin):
         raise RuntimeError(f"bilen kunde inte läsas (404 not_found, bilar={len(rows)}, {kind})")
@@ -332,6 +454,18 @@ async def read_vehicle() -> httpx.Response:
         raise RuntimeError(f"bilen kunde inte läsas (404 not_found, listan har bilen, {kind})")
     resolved_vin = vin
     return await _get(f"/api/1/vehicles/{resolved_vin}")
+
+
+def poll_notice(reason: str) -> str:
+    if "fordonsdata=nej" in reason:
+        return "Inloggningen saknar behörighet att läsa bilen."
+    if "konto=nej" in reason:
+        return "Tesla-inloggningen saknar ett användarkonto."
+    if "bilar=0" in reason:
+        return "Tesla ser ingen bil på det inloggade kontot."
+    if reason:
+        return "Bilen kunde inte läsas."
+    return ""
 
 
 def waiting_state() -> dict:
@@ -433,7 +567,7 @@ async def wake_car() -> dict:
     token = await access_token()
     async with httpx.AsyncClient(timeout=20) as client:
         response = await client.post(
-            f"{TESLA_AUDIENCE}/api/1/vehicles/{vehicle_tag()}/wake_up",
+            f"{fleet_base}/api/1/vehicles/{vehicle_tag()}/wake_up",
             headers=fleet_headers(token),
         )
     wake_attempts.append(now)

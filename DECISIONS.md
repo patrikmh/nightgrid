@@ -89,3 +89,7 @@ Klockan 18:55 var parkopplingen godkänd, men `GET /api/1/vehicles/{vin}` missly
 ## Billäsning 404 efter JSON-huvuden
 
 Klockan 19:00 svarade Tesla `404 not_found` på `GET /api/1/vehicles/{vin}`. Fleet API kräver bilens VIN i sökvägen. Vid 404 läser servern `GET /api/1/vehicles` och matchar konfigurerat värde mot VIN, `id` eller `id_s`. Om en bil matchar används dess VIN. Loggen anger bara antal bilar och om det konfigurerade värdet har VIN-format.
+
+## Tom fordonslista efter 404
+
+Klockan 19:03 var listan tom och VIN-läsningen gav 404, så skärmen stannade på offline. Ett tomt `response` räknades som noll bilar även när Tesla skickade `null` eller en felkod. Servern frågar först `GET /api/1/users/region` och använder den Fleet API-adress Tesla anger, om adressen är en Tesla-värd. Om fordonslistan är tom läses `GET /api/1/products`. Finns exakt en bil på kontot används den. Loggen skiljer på tom lista, `null` och felkod, och anger om token har ett konto och `vehicle_device_data`, utan konto-id eller VIN. Skärmen visar då att Tesla inte ser någon bil, i stället för bara offline.
