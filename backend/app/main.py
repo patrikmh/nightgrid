@@ -102,7 +102,8 @@ def request_is_secure(request: Request) -> bool:
 def new_session(response: Response, secure: bool = False) -> str:
     token = secrets.token_urlsafe(24)
     csrf = sign(f"csrf:{token}")
-    response.set_cookie("ng_session", f"{token}.{sign(token)}", httponly=True, samesite="strict", secure=secure, max_age=30 * 24 * 3600)
+    scope = "tesla" if VEHICLE_SOURCE == "tesla" else "sim"
+    response.set_cookie("ng_session", f"{token}.{scope}.{sign(f'{token}:{scope}')}", httponly=True, samesite="strict", secure=secure, max_age=30 * 24 * 3600)
     response.set_cookie("ng_csrf", csrf, httponly=False, samesite="strict", secure=secure, max_age=30 * 24 * 3600)
     return token
 
@@ -113,10 +114,11 @@ def refresh_csrf(response: Response, token: str, secure: bool) -> None:
 
 def read_session(request: Request) -> str | None:
     raw = request.cookies.get("ng_session")
-    if not raw or "." not in raw:
+    if not raw or raw.count(".") != 2:
         return None
-    token, mac = raw.rsplit(".", 1)
-    if not hmac.compare_digest(mac, sign(token)):
+    token, scope, mac = raw.split(".")
+    expected_scope = "tesla" if VEHICLE_SOURCE == "tesla" else "sim"
+    if scope != expected_scope or not hmac.compare_digest(mac, sign(f"{token}:{scope}")):
         return None
     return token
 
@@ -216,9 +218,9 @@ async def register_once() -> None:
     try:
         result = await register_domain()
     except Exception:
-        logging.getLogger("nightgrid").warning("partnerregistrering misslyckades")
+        logging.getLogger("uvicorn.error").warning("partnerregistrering misslyckades")
         return
-    logging.getLogger("nightgrid").info("partnerregistrering: %s", result)
+    logging.getLogger("uvicorn.error").info("partnerregistrering: %s", result)
 
 
 async def tesla_loop() -> None:
@@ -541,11 +543,11 @@ async def live(ws: WebSocket):
         return
     if VEHICLE_SOURCE != "sim":
         raw = ws.cookies.get("ng_session")
-        if not raw or "." not in raw:
+        if not raw or raw.count(".") != 2:
             await ws.close(code=1008)
             return
-        token, mac = raw.rsplit(".", 1)
-        if not hmac.compare_digest(mac, sign(token)):
+        token, scope, mac = raw.split(".")
+        if scope != "tesla" or not hmac.compare_digest(mac, sign(f"{token}:{scope}")):
             await ws.close(code=1008)
             return
     await ws.accept()
