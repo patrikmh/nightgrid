@@ -256,12 +256,32 @@ async def register_domain() -> str:
     return "registrerad"
 
 
+def fleet_headers(token: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+
+def fleet_error(response: httpx.Response) -> str:
+    code = ""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    raw = body.get("error") if isinstance(body, dict) else None
+    if isinstance(raw, str) and raw.replace("_", "").isalnum() and len(raw) <= 40:
+        code = raw
+    return f"{response.status_code} {code}".strip()
+
+
 async def _get(path: str, params: dict | None = None) -> httpx.Response:
     token = await access_token()
     async with httpx.AsyncClient(timeout=20) as client:
         return await client.get(
             f"{TESLA_AUDIENCE}{path}",
-            headers={"Authorization": f"Bearer {token}"},
+            headers=fleet_headers(token),
             params=params,
         )
 
@@ -285,7 +305,7 @@ async def poll_once() -> dict:
         return latest or waiting_state()
     vehicle = await _get(f"/api/1/vehicles/{TESLA_VIN}")
     if vehicle.status_code >= 400:
-        raise RuntimeError("bilen kunde inte läsas")
+        raise RuntimeError(f"bilen kunde inte läsas ({fleet_error(vehicle)})")
     info = vehicle.json().get("response") or {}
     vin = str(info.get("vin") or "").upper()
     if vin != TESLA_VIN:
@@ -366,7 +386,7 @@ async def wake_car() -> dict:
     async with httpx.AsyncClient(timeout=20) as client:
         response = await client.post(
             f"{TESLA_AUDIENCE}/api/1/vehicles/{TESLA_VIN}/wake_up",
-            headers={"Authorization": f"Bearer {token}"},
+            headers=fleet_headers(token),
         )
     wake_attempts.append(now)
     _count("wake")

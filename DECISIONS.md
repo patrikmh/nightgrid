@@ -81,3 +81,7 @@ Den deployade tjänsten stannar på simulatorn tills Tesla-nycklarna finns i Ren
 ## Tesla-inloggning efter omstart
 
 Klockan 17:37 startade den fria tjänsten om. Sessioncookien fanns kvar, men Tesla-tokens låg i SQLite på det tillfälliga filsystemet och försvann. Dashboarden öppnades därför som parkopplad, läsningen misslyckades utan logg, och skärmen visade offline med tomma värden. Krypterade tokens sparas i Key Value när `REDIS_URL` finns. Saknas refresh-token räknas sessionen som oparad, så parkopplingen visas igen. Misslyckad billäsning loggas utan hemligheter. Arbetsytans enda lediga Postgres används av en annan tjänst och rörs inte. En gratis Key Value överlever omstart av webbtjänsten, men tappar data om själva Key Value-instansen startar om.
+
+## Tesla-läsning kräver JSON-huvuden
+
+Klockan 18:55 var parkopplingen godkänd, men `GET /api/1/vehicles/{vin}` misslyckades och skärmen visade offline med tomma värden. Anropet skickade bara `Authorization`. Tesla kräver `Content-Type: application/json` på Fleet API-anrop och anger 406 när det huvudet saknas. Billäsning och väckning skickar därför `Content-Type` och `Accept`. Loggen tar med statuskod och Teslas korta felkod, utan svarstext som kan innehålla biluppgifter.
