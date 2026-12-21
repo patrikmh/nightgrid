@@ -1,7 +1,7 @@
 import httpx
 
 from backend.app.mapping import map_vehicle_data
-from backend.app.tesla import fleet_error, fleet_headers
+from backend.app.tesla import fleet_error, fleet_headers, looks_like_vin, match_vehicle
 
 
 def test_vehicle_data_converts_miles_and_leaves_unknown_fields_empty():
@@ -34,6 +34,15 @@ def test_fleet_error_keeps_status_and_short_code():
     assert fleet_error(response) == "406 not_a_JSON_request"
     unsafe = httpx.Response(404, json={"error": "vin ABC123 is missing"})
     assert fleet_error(unsafe) == "404"
+
+
+def test_vehicle_list_matches_vin_or_id_without_exposing_them():
+    rows = [{"vin": "5YJ3E1EA0KF000001", "id": 42, "id_s": "42"}]
+    assert looks_like_vin("5YJ3E1EA0KF000001")
+    assert not looks_like_vin("42")
+    assert match_vehicle(rows, "5yj3e1ea0kf000001")["id_s"] == "42"
+    assert match_vehicle(rows, "42")["vin"] == "5YJ3E1EA0KF000001"
+    assert match_vehicle(rows, "MISSING") is None
 
 
 def test_park_requires_fresh_gear_p():

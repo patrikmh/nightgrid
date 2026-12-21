@@ -85,3 +85,7 @@ Klockan 17:37 startade den fria tjänsten om. Sessioncookien fanns kvar, men Tes
 ## Tesla-läsning kräver JSON-huvuden
 
 Klockan 18:55 var parkopplingen godkänd, men `GET /api/1/vehicles/{vin}` misslyckades och skärmen visade offline med tomma värden. Anropet skickade bara `Authorization`. Tesla kräver `Content-Type: application/json` på Fleet API-anrop och anger 406 när det huvudet saknas. Billäsning och väckning skickar därför `Content-Type` och `Accept`. Loggen tar med statuskod och Teslas korta felkod, utan svarstext som kan innehålla biluppgifter.
+
+## Billäsning 404 efter JSON-huvuden
+
+Klockan 19:00 svarade Tesla `404 not_found` på `GET /api/1/vehicles/{vin}`. Fleet API kräver bilens VIN i sökvägen. Vid 404 läser servern `GET /api/1/vehicles` och matchar konfigurerat värde mot VIN, `id` eller `id_s`. Om en bil matchar används dess VIN. Loggen anger bara antal bilar och om det konfigurerade värdet har VIN-format.

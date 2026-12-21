@@ -32,6 +32,7 @@ from .store import load_secret, save_secret
 refresh_lock = asyncio.Lock()
 partner_token: dict | None = None
 latest: dict | None = None
+resolved_vin = ""
 dashboard_seen = 0.0
 wake_attempts: list[float] = []
 pairs: dict[str, dict] = {}
@@ -286,6 +287,53 @@ async def _get(path: str, params: dict | None = None) -> httpx.Response:
         )
 
 
+def looks_like_vin(value: str) -> bool:
+    return len(value) == 17 and value.isalnum()
+
+
+def vehicle_tag() -> str:
+    return resolved_vin or TESLA_VIN
+
+
+def match_vehicle(rows: list, wanted: str) -> dict | None:
+    target = wanted.strip().upper()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ids = {
+            str(row.get("vin") or "").upper(),
+            str(row.get("id_s") or ""),
+            str(row.get("id") or ""),
+        }
+        if target in ids or wanted.strip() in ids:
+            return row
+    return None
+
+
+async def read_vehicle() -> httpx.Response:
+    global resolved_vin
+    response = await _get(f"/api/1/vehicles/{vehicle_tag()}")
+    if response.status_code != 404:
+        return response
+    listed = await _get("/api/1/vehicles")
+    if listed.status_code >= 400:
+        raise RuntimeError(f"bilen kunde inte läsas ({fleet_error(listed)})")
+    rows = listed.json().get("response") or []
+    if not isinstance(rows, list):
+        rows = []
+    match = match_vehicle(rows, TESLA_VIN)
+    kind = "vin" if looks_like_vin(TESLA_VIN) else "inte-vin"
+    if match is None:
+        raise RuntimeError(f"bilen kunde inte läsas (404 not_found, bilar={len(rows)}, {kind})")
+    vin = str(match.get("vin") or "").upper()
+    if not looks_like_vin(vin):
+        raise RuntimeError(f"bilen kunde inte läsas (404 not_found, bilar={len(rows)}, {kind})")
+    if vin == vehicle_tag():
+        raise RuntimeError(f"bilen kunde inte läsas (404 not_found, listan har bilen, {kind})")
+    resolved_vin = vin
+    return await _get(f"/api/1/vehicles/{resolved_vin}")
+
+
 def waiting_state() -> dict:
     return {
         "v": 1,
@@ -303,12 +351,12 @@ async def poll_once() -> dict:
     global latest
     if month_cost() >= 9:
         return latest or waiting_state()
-    vehicle = await _get(f"/api/1/vehicles/{TESLA_VIN}")
+    vehicle = await read_vehicle()
     if vehicle.status_code >= 400:
         raise RuntimeError(f"bilen kunde inte läsas ({fleet_error(vehicle)})")
     info = vehicle.json().get("response") or {}
     vin = str(info.get("vin") or "").upper()
-    if vin != TESLA_VIN:
+    if vin != vehicle_tag():
         raise RuntimeError("fel bil")
     state = info.get("state") or "offline"
     connectivity = state if state in {"online", "asleep", "offline"} else "offline"
@@ -318,7 +366,7 @@ async def poll_once() -> dict:
     if month_cost() >= 9:
         return latest or waiting_state()
     data_response = await _get(
-        f"/api/1/vehicles/{TESLA_VIN}/vehicle_data",
+        f"/api/1/vehicles/{vehicle_tag()}/vehicle_data",
         {"endpoints": VEHICLE_DATA_ENDPOINTS},
     )
     _count("poll")
@@ -340,7 +388,7 @@ async def poll_once() -> dict:
 
 
 async def _cached_state(connectivity: str) -> dict:
-    cached = await _get(f"/api/1/vehicles/{TESLA_VIN}/vehicle_data_cached")
+    cached = await _get(f"/api/1/vehicles/{vehicle_tag()}/vehicle_data_cached")
     if cached.status_code >= 400:
         return _state_from_cache(connectivity)
     mapped = map_vehicle_data(cached.json().get("response") or {}, connectivity)
@@ -385,7 +433,7 @@ async def wake_car() -> dict:
     token = await access_token()
     async with httpx.AsyncClient(timeout=20) as client:
         response = await client.post(
-            f"{TESLA_AUDIENCE}/api/1/vehicles/{TESLA_VIN}/wake_up",
+            f"{TESLA_AUDIENCE}/api/1/vehicles/{vehicle_tag()}/wake_up",
             headers=fleet_headers(token),
         )
     wake_attempts.append(now)
