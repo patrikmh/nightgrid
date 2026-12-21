@@ -4,9 +4,11 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import time
 from collections import deque
+
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -212,9 +214,11 @@ async def broadcast_loop() -> None:
 
 async def register_once() -> None:
     try:
-        await register_domain()
+        result = await register_domain()
     except Exception:
+        logging.getLogger("nightgrid").warning("partnerregistrering misslyckades")
         return
+    logging.getLogger("nightgrid").info("partnerregistrering: %s", result)
 
 
 async def tesla_loop() -> None:
